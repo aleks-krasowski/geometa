@@ -23,6 +23,7 @@ type GGEvent = {
 declare global {
   interface Window {
     geometaMetaCache?: Map<string, any>;
+    geometaReportedRounds?: Map<string, boolean>;
   }
 }
 
@@ -32,6 +33,9 @@ let currentPinObserver: MutationObserver | null = null;
 function clearMetaCache() {
   if (window.geometaMetaCache) {
     window.geometaMetaCache.clear();
+  }
+  if (window.geometaReportedRounds) {
+    window.geometaReportedRounds.clear();
   }
 }
 

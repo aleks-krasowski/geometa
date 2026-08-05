@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import monkey from 'vite-plugin-monkey';
 import { readFileSync, writeFileSync } from 'fs';
@@ -38,27 +38,43 @@ function injectChangelog() {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig({
-  plugins: [
-    svelte(),
-    injectChangelog(),
-    monkey({
-      entry: 'src/main.ts',
-      userscript: {
-        icon: 'https://learnablemeta.com/favicon.png',
-        version: '0.90',
-        namespace: 'geometa',
-        name: 'GeoGuessr Learnable Meta',
-        description: 'UserScript for GeoGuessr Learnable Meta maps',
-        match: ['*://*.geoguessr.com/*'],
-        connect: ['learnablemeta.com'],
-        updateURL: 'https://github.com/likeon/geometa/raw/main/userscript/dist/geometa.user.js',
-        downloadURL: 'https://github.com/likeon/geometa/raw/main/userscript/dist/geometa.user.js',
-        'run-at': 'document-start',
-        require: [
-          'https://raw.githubusercontent.com/miraclewhips/geoguessr-event-framework/5e449d6b64c828fce5d2915772d61c7f95263e34/geoguessr-event-framework.js'
-        ]
-      }
-    })
-  ]
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '');
+
+  // VITE_API_BASE_URL (userscript/.env.local, gitignored) points a dev build
+  // at a locally running API - add its host to @connect so GM_xmlhttpRequest
+  // is allowed to reach it.
+  const connect = ['learnablemeta.com'];
+  if (env.VITE_API_BASE_URL) {
+    try {
+      connect.push(new URL(env.VITE_API_BASE_URL).hostname);
+    } catch {
+      console.warn(`Ignoring invalid VITE_API_BASE_URL: ${env.VITE_API_BASE_URL}`);
+    }
+  }
+
+  return {
+    plugins: [
+      svelte(),
+      injectChangelog(),
+      monkey({
+        entry: 'src/main.ts',
+        userscript: {
+          icon: 'https://learnablemeta.com/favicon.png',
+          version: '0.90',
+          namespace: 'geometa',
+          name: 'GeoGuessr Learnable Meta',
+          description: 'UserScript for GeoGuessr Learnable Meta maps',
+          match: ['*://*.geoguessr.com/*'],
+          connect,
+          updateURL: 'https://github.com/likeon/geometa/raw/main/userscript/dist/geometa.user.js',
+          downloadURL: 'https://github.com/likeon/geometa/raw/main/userscript/dist/geometa.user.js',
+          'run-at': 'document-start',
+          require: [
+            'https://raw.githubusercontent.com/miraclewhips/geoguessr-event-framework/5e449d6b64c828fce5d2915772d61c7f95263e34/geoguessr-event-framework.js'
+          ]
+        }
+      })
+    ]
+  };
 });

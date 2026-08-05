@@ -22,6 +22,15 @@
     getLastDismissedAnnouncementTimestamp,
     markAnnouncementAsDismissed
   } from './utils/announcement';
+  import {
+    accuracyFor,
+    getStatsForMeta,
+    recordMetaOutcome,
+    type MetaStatEntry
+  } from './utils/metaStats';
+  import { getReportedOutcome, markRoundReported } from './utils/reportedRounds';
+  import MetaStatsModal from './components/MetaStatsModal.svelte';
+  import { API_BASE_URL } from './utils/config';
 
   interface Props {
     panoId: string;
@@ -43,6 +52,43 @@
 
   let geoInfo: GeoInfo | null = $state(null);
   let error: string | null = $state(null);
+  let reportedOutcome: boolean | undefined = $state(getReportedOutcome(mapId, panoId, roundNumber));
+  let showStatsModal = $state(false);
+  let currentMetaStats: MetaStatEntry | undefined = $state(undefined);
+
+  // the API doesn't expose a meta id, so key stats off country + name (the
+  // fields it already returns) instead of requiring a backend change
+  function metaStatsKey(info: Pick<GeoInfo, 'country' | 'metaName'>): string {
+    return `${info.country}::${info.metaName}`;
+  }
+
+  $effect(() => {
+    if (geoInfo) {
+      currentMetaStats = getStatsForMeta(metaStatsKey(geoInfo));
+    }
+  });
+
+  function reportOutcome(correct: boolean) {
+    if (!geoInfo || reportedOutcome !== undefined) return;
+    currentMetaStats = recordMetaOutcome(
+      metaStatsKey(geoInfo),
+      geoInfo.metaName,
+      geoInfo.country,
+      correct
+    );
+    markRoundReported(mapId, panoId, roundNumber, correct);
+    reportedOutcome = correct;
+  }
+
+  let familiarityAccuracy: number | null = $derived(accuracyFor(currentMetaStats));
+
+  let familiarityLabel: string | null = $derived.by(() => {
+    if (!currentMetaStats || familiarityAccuracy === null) return null;
+    const total = currentMetaStats.correct + currentMetaStats.incorrect;
+    if (familiarityAccuracy >= 0.8) return `Familiar (${currentMetaStats.correct}/${total})`;
+    if (familiarityAccuracy < 0.5) return `Struggling (${currentMetaStats.correct}/${total})`;
+    return `Learning (${currentMetaStats.correct}/${total})`;
+  });
 
   let container: HTMLDivElement;
   let header: HTMLDivElement;
@@ -60,7 +106,7 @@
         userscriptVersion,
         source
       }).toString();
-      const url = `https://learnablemeta.com/api/userscript/location?${urlParams}`;
+      const url = `${API_BASE_URL}/api/userscript/location?${urlParams}`;
 
       GM_xmlhttpRequest({
         method: 'GET',
@@ -113,11 +159,30 @@
     document.addEventListener('pointermove', handlePointerMove);
     document.addEventListener('pointerup', handlePointerUp);
 
+    function handleReportKeydown(event: KeyboardEvent) {
+      if (!geoInfo || reportedOutcome !== undefined) return;
+      if (event.ctrlKey || event.altKey || event.metaKey) return;
+
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (target?.isContentEditable) return;
+
+      if (event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        reportOutcome(true);
+      } else if (event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        reportOutcome(false);
+      }
+    }
+    document.addEventListener('keydown', handleReportKeydown);
+
     return () => {
       resizeObserver.disconnect();
       header.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('pointermove', handlePointerMove);
       document.removeEventListener('pointerup', handlePointerUp);
+      document.removeEventListener('keydown', handleReportKeydown);
     };
   });
 
@@ -209,6 +274,13 @@
         <span class="skill-icons--discord"></span>
       </a>
       <button
+        onclick={() => (showStatsModal = true)}
+        aria-label="My meta stats"
+        title="My meta stats"
+        style="background: none; border: none; padding: 0;">
+        📊
+      </button>
+      <button
         onclick={togglePopup}
         aria-label="More information"
         style="background: none; border: none; padding: 0;">
@@ -222,6 +294,14 @@
     <p>
       <CountryFlag countryName={geoInfo.country} />
       <strong>{geoInfo.country}</strong> - {geoInfo.metaName}
+      {#if familiarityLabel}
+        <span
+          class="familiarity-badge"
+          class:familiarity-good={familiarityAccuracy !== null && familiarityAccuracy >= 0.8}
+          class:familiarity-bad={familiarityAccuracy !== null && familiarityAccuracy < 0.5}>
+          {familiarityLabel}
+        </span>
+      {/if}
     </p>
     <div class="geometa-note">
       {@html geoInfo.note}
@@ -235,6 +315,27 @@
       <hr />
       <Carousel images={geoInfo.images} />
     {/if}
+    <div class="report-row">
+      {#if reportedOutcome === undefined}
+        <span>Did you get this meta right?</span>
+        <button
+          class="report-btn report-btn-correct"
+          onclick={() => reportOutcome(true)}
+          title="Shortcut: Y">
+          ✓ Knew it <span class="report-btn-key">Y</span>
+        </button>
+        <button
+          class="report-btn report-btn-incorrect"
+          onclick={() => reportOutcome(false)}
+          title="Shortcut: N">
+          ✗ Missed it <span class="report-btn-key">N</span>
+        </button>
+      {:else}
+        <span class="report-confirmed">
+          {reportedOutcome ? '✓ Marked as known' : '✗ Marked as missed'}
+        </span>
+      {/if}
+    </div>
   {:else}
     <Spinner />
   {/if}
@@ -281,6 +382,10 @@
               improvements, or just say hi!
             </li>
             <li>
+              <strong>Quick Report:</strong> Press <span class="report-btn-key">Y</span> for "Knew it"
+              or <span class="report-btn-key">N</span> for "Missed it" instead of clicking.
+            </li>
+            <li>
               <strong>Outdated Script:</strong> The question mark icon will blink if the script is outdated.
             </li>
           </ul>
@@ -288,6 +393,10 @@
         <button class="close-btn" onclick={togglePopup}>Close</button>
       </div>
     </div>
+  {/if}
+
+  {#if showStatsModal}
+    <MetaStatsModal onClose={() => (showStatsModal = false)} />
   {/if}
 </div>
 
@@ -348,6 +457,76 @@
   .geometa-footer {
     color: #d3d3d3;
     font-size: small;
+  }
+
+  .familiarity-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: bold;
+    background: #4a4a6a;
+    color: #fff;
+    vertical-align: middle;
+  }
+
+  .familiarity-badge.familiarity-good {
+    background: #2e7d32;
+  }
+
+  .familiarity-badge.familiarity-bad {
+    background: #c62828;
+  }
+
+  .report-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 14px;
+    margin-top: 4px;
+  }
+
+  .report-btn {
+    border: none;
+    border-radius: 4px;
+    padding: 3px 10px;
+    font-size: 13px;
+    cursor: pointer;
+    font-weight: bold;
+  }
+
+  .report-btn-correct {
+    background: #2e7d32;
+    color: #fff;
+  }
+
+  .report-btn-correct:hover {
+    background: #1b5e20;
+  }
+
+  .report-btn-incorrect {
+    background: #c62828;
+    color: #fff;
+  }
+
+  .report-btn-incorrect:hover {
+    background: #8e0000;
+  }
+
+  .report-btn-key {
+    display: inline-block;
+    margin-left: 2px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.25);
+    font-size: 11px;
+  }
+
+  .report-confirmed {
+    color: #d3d3d3;
+    font-style: italic;
   }
 
   .announcement {
